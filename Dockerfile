@@ -8,12 +8,16 @@ WORKDIR /app
 COPY requirements.txt .
 
 # install dependencies
-RUN pip install --upgrade pip
-RUN pip install -r requirements.txt
+RUN pip install --no-cache-dir -r requirements.txt
 
-# copy the content of the local src directory to the working directory
-COPY . .
+# copy only the runtime application and templates into the image
+COPY offlineu_core.py .
+COPY templates/ templates/
 
+# Keep the course library and writable application data separate.
+ENV OFFLINEU_COURSES_DIR=/courses \
+    OFFLINEU_DATA_DIR=/data
+RUN mkdir -p /courses /data
 EXPOSE 5000
 
 # add healthcheck using Python standard library

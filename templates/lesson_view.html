@@ -1,67 +1,71 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{{ lesson.title }} - {{ course.name }}</title>
     <style>
-        body { 
-            font-family: Arial, sans-serif; 
-            margin: 20px; 
+        * { box-sizing: border-box; }
+        body {
+            font-family: Arial, sans-serif;
+            margin: 20px;
             background: #1a1a1a;
             color: #e0e0e0;
         }
-        .container { 
-            max-width: 1000px; 
-            margin: 0 auto; 
+        .container {
+            max-width: 1000px;
+            margin: 0 auto;
             background: #2d2d2d;
             padding: 20px;
             border-radius: 8px;
+            overflow-wrap: anywhere;
         }
-        video, audio { 
-            width: 100%; 
-            max-width: 800px; 
+        video, audio {
+            width: 100%;
+            max-width: 800px;
             border-radius: 5px;
             display: block;
             margin: 0 auto;
         }
-        .content { 
-            margin: 20px 0; 
+        .content {
+            margin: 20px 0;
         }
-        .navigation { 
-            margin: 20px 0; 
+        .navigation {
+            margin: 20px 0;
             display: flex;
             gap: 10px;
             flex-wrap: wrap;
             align-items: center;
         }
-        button { 
-            padding: 10px 20px; 
-            margin: 5px; 
-            cursor: pointer; 
+        button, .nav-buttons a {
+            padding: 10px 20px;
+            cursor: pointer;
             background: #007acc;
             color: white;
             border: none;
             border-radius: 5px;
+            font: inherit;
             transition: background 0.3s;
         }
-        button:hover {
+        button:hover, .nav-buttons a:hover {
             background: #005a9e;
         }
         button:disabled {
             background: #666;
             cursor: not-allowed;
         }
-        .file-link { 
-            display: block; 
-            margin: 5px 0; 
-            padding: 10px; 
-            background: #3d3d3d; 
-            text-decoration: none; 
-            color: #e0e0e0; 
+        .file-link {
+            display: block;
+            margin: 5px 0;
+            padding: 10px;
+            background: #3d3d3d;
+            text-decoration: none;
+            color: #e0e0e0;
             border-radius: 5px;
             transition: background 0.3s;
         }
-        .file-link:hover { 
-            background: #404040; 
+        .file-link:hover {
+            background: #404040;
         }
         .lesson-path {
             background: #333;
@@ -92,57 +96,72 @@
         }
         .nav-buttons {
             display: flex;
+            flex-wrap: wrap;
             gap: 10px;
             margin-top: 20px;
         }
         .nav-buttons a {
             text-decoration: none;
-            color: inherit;
+            color: white;
+        }
+        .media-link { color: #70bdf3; font-size: 0.9rem; }
+        @media (max-width: 600px) {
+            body { margin: 8px; }
+            .container { padding: 14px; }
+            .lesson-title { font-size: 1.5rem; }
+            .text-content { padding: 12px; }
         }
     </style>
 </head>
 <body>
     <div class="container">
         <h1 class="lesson-title">{{ lesson.title }}</h1>
-        
+
         <div class="lesson-path">
             <strong>Path:</strong> {{ lesson_path }}
         </div>
-        
+
         <div class="navigation">
-            <a href="/" style="text-decoration: none; color: #007acc;">← Back to Course</a>
-            <button onclick="markCompleted()">Mark as Completed</button>
+            <a data-lesson-nav href="{{ url_for('course_dashboard', course_id=course.id) }}" style="text-decoration: none; color: #70bdf3;">← Back to Course</a>
+            <button type="button" id="completion-button">{{ 'Completed ✓ — Mark incomplete' if lesson.completed else 'Mark as completed' }}</button>
+            <span id="save-status" role="status" aria-live="polite"></span>
         </div>
 
         <div class="content">
             {% if lesson.video_file %}
             <h3>Video</h3>
-            <video controls preload="metadata" id="video-player">
-                <source src="/files/{{ lesson.video_file }}" type="video/mp4">
+            <video controls playsinline preload="metadata" id="video-player">
+                <source src="{{ url_for('serve_file', course_id=course.id, filepath=lesson.video_file) }}">
                 {% if lesson.subtitle_file %}
-                <track kind="subtitles" src="/files/{{ lesson.subtitle_file }}" srclang="en" label="English">
+                <track kind="subtitles" src="{{ url_for('serve_file', course_id=course.id, filepath=lesson.subtitle_file) }}" srclang="en" label="English">
                 {% endif %}
                 Your browser does not support the video tag.
             </video>
+            <p><a class="media-link" href="{{ url_for('serve_file', course_id=course.id, filepath=lesson.video_file) }}" download>Download video</a></p>
             {% endif %}
 
             {% if lesson.audio_file %}
             <h3>Audio</h3>
             <audio controls preload="metadata" id="audio-player">
-                <source src="/files/{{ lesson.audio_file }}" type="audio/mp3">
+                <source src="{{ url_for('serve_file', course_id=course.id, filepath=lesson.audio_file) }}">
                 Your browser does not support the audio tag.
             </audio>
+            <p><a class="media-link" href="{{ url_for('serve_file', course_id=course.id, filepath=lesson.audio_file) }}" download>Download audio</a></p>
             {% endif %}
 
             {% if lesson.text_files %}
             <h3>Content</h3>
             {% for text_file in lesson.text_files %}
+            {% set file_url = url_for('serve_file', course_id=course.id, filepath=text_file) %}
+            {% set extension = text_file.rsplit('.', 1)[-1]|lower %}
             <div style="margin-bottom: 20px;">
                 <h4>{{ text_file.split('/')[-1] }}</h4>
-                <div class="text-content" id="content-{{ loop.index0 }}">
-                    <div style="text-align: center; color: #666;">Loading content...</div>
-                </div>
-                <a href="/files/{{ text_file|replace('\\', '/') }}" class="file-link" target="_blank">
+                {% if extension in ['html', 'htm', 'pdf'] %}
+                <iframe src="{{ file_url }}" {% if extension != 'pdf' %}sandbox="allow-scripts"{% endif %} title="{{ text_file.split('/')[-1] }}" style="width: 100%; height: 600px; border: none; background: white;"></iframe>
+                {% elif extension in ['txt', 'md'] %}
+                <div class="text-content" data-text-url="{{ file_url }}">Loading content…</div>
+                {% endif %}
+                <a href="{{ file_url }}" class="file-link" target="_blank" rel="noopener">
                     📄 Open {{ text_file.split('/')[-1] }} in new tab
                 </a>
             </div>
@@ -152,213 +171,198 @@
 
         <div class="nav-buttons">
             {% if prev_lesson %}
-            <a href="/lesson/{{ prev_lesson }}">
-                <button>← Previous</button>
-            </a>
+            <a data-lesson-nav href="{{ url_for('view_lesson', course_id=course.id, lesson_path=prev_lesson) }}">← Previous</a>
             {% else %}
             <button disabled>← Previous</button>
             {% endif %}
 
             {% if next_lesson %}
-            <a href="/lesson/{{ next_lesson }}">
-                <button>Next →</button>
-            </a>
+            <a data-lesson-nav href="{{ url_for('view_lesson', course_id=course.id, lesson_path=next_lesson) }}">Next →</a>
             {% else %}
             <button disabled>Next →</button>
             {% endif %}
         </div>
 
         <script>
-            // Load text content
-            {% for text_file in lesson.text_files %}
-            console.log('Loading file: {{ text_file }}');
-            const filePath = '{{ text_file|replace("\\", "/") }}';
-            console.log('Encoded file path:', filePath);
-            
-            // Check if this is an HTML file
-            const isHtmlFile = filePath.toLowerCase().endsWith('.html');
-            const contentDiv = document.getElementById('content-{{ loop.index0 }}');
-            
-            if (isHtmlFile) {
-                // For HTML files, create an iframe
-                console.log('Creating iframe for HTML file');
-                contentDiv.innerHTML = `
-                    <iframe 
-                        src="/files/${encodeURIComponent(filePath)}" 
-                        style="width: 100%; height: 600px; border: none; border-radius: 5px;"
-                        title="${filePath.split('/').pop()}"
-                    ></iframe>
-                `;
-            } else {
-                // For text files, fetch and display content
-                fetch('/files/' + encodeURIComponent(filePath))
+            for (const content of document.querySelectorAll('[data-text-url]')) {
+                fetch(content.dataset.textUrl)
                     .then(response => {
-                        console.log('Response status:', response.status);
-                        if (!response.ok) {
-                            throw new Error(`HTTP ${response.status}: ${response.statusText}`);
-                        }
+                        if (!response.ok) throw new Error('HTTP ' + response.status);
                         return response.text();
                     })
-                    .then(content => {
-                        console.log('Content loaded successfully, length:', content.length);
-                        if (contentDiv) {
-                            // Check if it's HTML content
-                            if (content.trim().startsWith('<') && content.includes('</')) {
-                                contentDiv.innerHTML = content;
-                            } else {
-                                // Treat as plain text
-                                contentDiv.textContent = content;
-                            }
-                        }
-                    })
-                    .catch(error => {
-                        console.error('Error loading content:', error);
-                        if (contentDiv) {
-                            contentDiv.innerHTML = 
-                                '<div style="color: #ff6b6b;">Error loading content: ' + error.message + '</div>' +
-                                '<div style="color: #999; font-size: 0.9em; margin-top: 10px;">File path: ' + filePath + '</div>';
-                        }
-                    });
-            }
-            {% endfor %}
-
-            // Media progress tracking
-            const video = document.getElementById('video-player');
-            const audio = document.getElementById('audio-player');
-            const activeMedia = video || audio;
-            let isCompleted = false;
-
-            if (activeMedia) {
-                let lastSaveTime = 0;
-
-                activeMedia.addEventListener('timeupdate', function() {
-                    const currentTime = activeMedia.currentTime;
-
-                    // Save progress every 15 seconds
-                    if (currentTime - lastSaveTime > 15) {
-                        saveProgress(currentTime);
-                        lastSaveTime = currentTime;
-                    }
-                });
-
-                activeMedia.addEventListener('ended', function() {
-                    saveProgress(activeMedia.currentTime, true);
-                    markAsCompleted();
-                });
-
-                // Resume from saved position
-                const savedProgress = {{ lesson.progress_seconds|default(0) }};
-                if (savedProgress > 0 && savedProgress < activeMedia.duration - 30) {
-                    activeMedia.currentTime = savedProgress;
-                    showNotification(`Resumed from ${Math.floor(savedProgress / 60)}:${String(Math.floor(savedProgress % 60)).padStart(2, '0')}`);
-                }
+                    .then(text => { content.textContent = text; })
+                    .catch(() => { content.textContent = 'Could not load content. Try opening the file directly.'; });
             }
 
-            function saveProgress(progressSeconds, completed = false) {
-                fetch('/api/progress', {
+            const progressUrl = {{ url_for('update_progress', course_id=course.id)|tojson }};
+            const lessonPath = {{ lesson_path|tojson }};
+            const savedProgress = {{ lesson.progress_seconds|tojson }};
+            let isCompleted = {{ lesson.completed|tojson }};
+            const media = document.getElementById('video-player') || document.getElementById('audio-player');
+            const button = document.getElementById('completion-button');
+            const status = document.getElementById('save-status');
+            let ready = false;
+            let hasInteracted = false;
+            let lastQueuedPosition = savedProgress;
+            let lastDispatchedPosition = savedProgress;
+            let pageLeaving = false;
+            let navigating = false;
+            let pending = Promise.resolve();
+            let outstanding = 0;
+
+            function renderCompletion() {
+                button.textContent = isCompleted ? 'Completed ✓ — Mark incomplete' : 'Mark as completed';
+                button.style.background = isCompleted ? '#287d42' : '';
+            }
+
+            async function sendProgress(fields) {
+                if (fields.progress_seconds !== undefined) lastDispatchedPosition = fields.progress_seconds;
+                const response = await fetch(progressUrl, {
                     method: 'POST',
                     headers: {'Content-Type': 'application/json'},
-                    body: JSON.stringify({
-                        lesson_path: '{{ lesson_path }}',
-                        completed: completed,
-                        progress_seconds: Math.floor(progressSeconds)
-                    })
-                }).catch(err => console.error('Failed to save progress:', err));
+                    body: JSON.stringify({lesson_path: lessonPath, ...fields}),
+                    keepalive: true
+                });
+                if (!response.ok) throw new Error('HTTP ' + response.status);
+                return response.json();
             }
 
-            function markCompleted() {
-                if (isCompleted) return;
-
-                const currentTime = activeMedia ? activeMedia.currentTime : 0;
-                saveProgress(currentTime, true);
-                markAsCompleted();
+            function enqueue(fields) {
+                outstanding++;
+                const result = pending.then(() => {
+                    if (pageLeaving && fields.completed === undefined) return;
+                    return sendProgress(fields);
+                });
+                // Continue saving on future events even if a request fails.
+                pending = result.catch(() => {}).finally(() => { outstanding--; });
+                return result;
             }
 
-            function markAsCompleted() {
-                const btn = document.querySelector('button[onclick="markCompleted()"]');
-                if (btn) {
-                    btn.textContent = 'Completed ✓';
-                    btn.style.background = '#28a745';
-                    btn.disabled = true;
+            function position() {
+                return media && ready && hasInteracted && Number.isFinite(media.currentTime)
+                    ? Math.floor(media.currentTime) : null;
+            }
+
+            function savePosition(leaving = false) {
+                const seconds = position();
+                if (seconds === null || (!leaving && seconds === lastQueuedPosition) ||
+                    (leaving && !outstanding && seconds === lastDispatchedPosition)) return;
+                lastQueuedPosition = seconds;
+                // If a write is already pending, sending the final position in
+                // parallel could let the older write overwrite it. On abrupt
+                // close this deferred write is best effort; ordinary links wait
+                // for the queue before navigating.
+                const save = leaving
+                    ? (fields => outstanding ? pending.then(() => sendProgress(fields)) : sendProgress(fields))
+                    : enqueue;
+                save({progress_seconds: seconds}).then(() => {
+                    if (status.textContent === 'Could not save playback. Will retry.') status.textContent = 'Playback saved.';
+                }).catch(() => {
+                    if (lastQueuedPosition === seconds) lastQueuedPosition = null;
+                    if (lastDispatchedPosition === seconds) lastDispatchedPosition = null;
+                    status.textContent = 'Could not save playback. Will retry.';
+                });
+            }
+
+            async function setCompletion(completed, includePosition = false) {
+                button.disabled = true;
+                const fields = {completed};
+                const seconds = position();
+                if (includePosition && seconds !== null) {
+                    fields.progress_seconds = seconds;
+                    lastQueuedPosition = seconds;
                 }
-                isCompleted = true;
-                showNotification('Lesson marked as completed!', 'success');
+                try {
+                    const data = await enqueue(fields);
+                    isCompleted = data.completed;
+                    renderCompletion();
+                    status.textContent = completed ? 'Completion saved.' : 'Marked incomplete.';
+                } catch (error) {
+                    if (includePosition && lastQueuedPosition === seconds) lastQueuedPosition = null;
+                    if (includePosition && lastDispatchedPosition === seconds) lastDispatchedPosition = null;
+                    status.textContent = 'Could not save completion. Try again.';
+                } finally {
+                    button.disabled = false;
+                }
             }
 
-            function showNotification(message, type = 'info') {
-                const notification = document.createElement('div');
-                notification.style.cssText = `
-                    position: fixed;
-                    top: 20px;
-                    right: 20px;
-                    background: ${type === 'success' ? '#28a745' : '#007acc'};
-                    color: white;
-                    padding: 15px 20px;
-                    border-radius: 5px;
-                    z-index: 10000;
-                    box-shadow: 0 4px 6px rgba(0, 0, 0, 0.3);
-                    opacity: 0;
-                    transform: translateY(-20px);
-                    transition: all 0.3s ease;
-                `;
-                notification.textContent = message;
+            button.addEventListener('click', () => setCompletion(!isCompleted));
+            renderCompletion();
 
-                document.body.appendChild(notification);
+            if (media) {
+                function restorePosition() {
+                    if (ready) return;
+                    // Duration is only available after metadata loads.
+                    // A completed video can end at a fractional second; its saved
+                    // integer position must not resume a fraction before the end.
+                    if (savedProgress > 0 && savedProgress < (isCompleted ? Math.floor(media.duration) : media.duration)) {
+                        media.currentTime = savedProgress;
+                        status.textContent = `Resumed at ${Math.floor(savedProgress / 60)}:${String(savedProgress % 60).padStart(2, '0')}`;
+                    }
+                    ready = true;
+                }
+                media.addEventListener('loadedmetadata', restorePosition);
+                if (media.readyState >= 1) restorePosition();
+                media.addEventListener('play', () => { hasInteracted = true; });
+                media.addEventListener('pause', () => savePosition());
+                media.addEventListener('seeked', () => {
+                    // The initial seek during restoration must not cause a write.
+                    if (ready && Math.floor(media.currentTime) !== savedProgress) hasInteracted = true;
+                    savePosition();
+                });
+                media.addEventListener('ended', () => setCompletion(true, true));
+                // Retry a failed pause/seek save even while playback is paused.
+                setInterval(() => savePosition(), 15000);
+                document.addEventListener('visibilitychange', () => { if (document.hidden) savePosition(); });
+                window.addEventListener('pagehide', () => {
+                    pageLeaving = true;
+                    savePosition(true);
+                });
+                media.addEventListener('error', () => {
+                    status.textContent = 'This media could not be played. Try downloading it or converting it to a browser-compatible format.';
+                }, true);
 
-                setTimeout(() => {
-                    notification.style.opacity = '1';
-                    notification.style.transform = 'translateY(0)';
-                }, 100);
-
-                setTimeout(() => {
-                    notification.style.opacity = '0';
-                    notification.style.transform = 'translateY(-20px)';
-                    setTimeout(() => {
-                        if (document.body.contains(notification)) {
-                            document.body.removeChild(notification);
-                        }
-                    }, 300);
-                }, 3000);
-            }
-
-            // Keyboard shortcuts
-            document.addEventListener('keydown', function(e) {
-                if (activeMedia && !e.ctrlKey && !e.altKey && !e.metaKey) {
-                    switch(e.key) {
+                document.addEventListener('keydown', event => {
+                    if (event.ctrlKey || event.altKey || event.metaKey || event.target.closest('button, a, input, video, audio')) return;
+                    switch (event.key) {
                         case ' ':
-                            e.preventDefault();
-                            if (activeMedia.paused) {
-                                activeMedia.play();
-                            } else {
-                                activeMedia.pause();
-                            }
+                            event.preventDefault();
+                            media.paused ? media.play().catch(() => {}) : media.pause();
                             break;
                         case 'ArrowLeft':
-                            e.preventDefault();
-                            activeMedia.currentTime = Math.max(0, activeMedia.currentTime - 10);
+                            event.preventDefault();
+                            media.currentTime = Math.max(0, media.currentTime - 10);
                             break;
                         case 'ArrowRight':
-                            e.preventDefault();
-                            activeMedia.currentTime = Math.min(activeMedia.duration, activeMedia.currentTime + 10);
+                            if (!Number.isFinite(media.duration)) break;
+                            event.preventDefault();
+                            media.currentTime = Math.min(media.duration, media.currentTime + 10);
                             break;
                         case 'ArrowUp':
-                            e.preventDefault();
-                            activeMedia.volume = Math.min(1, activeMedia.volume + 0.1);
-                            showNotification(`Volume: ${Math.round(activeMedia.volume * 100)}%`);
-                            break;
                         case 'ArrowDown':
-                            e.preventDefault();
-                            activeMedia.volume = Math.max(0, activeMedia.volume - 0.1);
-                            showNotification(`Volume: ${Math.round(activeMedia.volume * 100)}%`);
+                            event.preventDefault();
+                            media.volume = Math.min(1, Math.max(0, media.volume + (event.key === 'ArrowUp' ? 0.1 : -0.1)));
                             break;
                     }
-                }
-            });
-
-            // Set completed state if already completed
-            if ({{ 'true' if lesson.completed else 'false' }}) {
-                markAsCompleted();
+                });
             }
+            // Before ordinary navigation, drain pending saves in order. A bounded
+            // wait keeps the links usable even if the network is unavailable.
+            document.addEventListener('click', async event => {
+                const link = event.target.closest('[data-lesson-nav]');
+                if (!link || event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+                event.preventDefault();
+                if (navigating) return;
+                navigating = true;
+                if (media) media.pause();
+                savePosition();
+                await Promise.race([pending, new Promise(resolve => setTimeout(resolve, 1500))]);
+                window.location.assign(link.href);
+            });
+            window.addEventListener('pageshow', event => {
+                if (event.persisted) window.location.reload();
+                else pageLeaving = false;
+            });
         </script>
     </div>
 </body>

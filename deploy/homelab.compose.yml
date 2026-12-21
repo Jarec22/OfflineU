@@ -1,0 +1,17 @@
+# Example for /srv/homelab/compose/offlineu/compose.yml.
+# Merge with any existing site-specific networks, labels and settings.
+services:
+  offlineu:
+    image: ghcr.io/jarec22/offlineu:main
+    container_name: offlineu
+    ports:
+      - "5000:5000"
+    environment:
+      OFFLINEU_COURSES_DIR: /courses
+      OFFLINEU_DATA_DIR: /data
+    volumes:
+      - /srv/storage/courses:/courses:ro
+      - offlineu-data:/data
+    restart: unless-stopped
+volumes:
+  offlineu-data:

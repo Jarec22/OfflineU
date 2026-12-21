@@ -36,3 +36,8 @@ courses/
 LICENSE
 README.md
 images/
+
+# Local-only tests and deployment examples
+tests/
+deploy/
+node_modules/
