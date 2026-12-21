@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# Disposable fixture, container and volume; never uses the live course library.
+set -euo pipefail
+image=${1:?Usage: bash tests/docker_smoke.sh IMAGE_TAG}
+root=$(mktemp -d "${TMPDIR:-/tmp}/offlineu-smoke.XXXXXXXX")
+suffix=$(basename "$root" | tr '[:upper:]' '[:lower:]' | tr '.' '-')
+container="$suffix-container"
+volume="$suffix-data"
+cleanup() {
+    if [[ $? != 0 ]]; then docker logs "$container" >&2 || true; fi
+    docker rm -f "$container" >/dev/null 2>&1 || true
+    docker volume rm "$volume" >/dev/null 2>&1 || true
+    rm -rf "$root"
+}
+trap cleanup EXIT
+
+mkdir -p "$root/courses/Course A/Module 1/Day 1" "$root/courses/Course B/Module 1/Day 1"
+lesson='Module 1/Day 1/01 - Intro.webm'
+ffmpeg -nostdin -loglevel error -f lavfi -i testsrc2=size=160x90:rate=10 -t 40 \
+    -c:v libvpx -pix_fmt yuv420p -an "$root/courses/Course A/$lesson"
+cp "$root/courses/Course A/$lesson" "$root/courses/Course B/$lesson"
+printf 'Browser smoke notes\n' > "$root/courses/Course A/Module 1/Day 1/02 - LongLessonNameForMobileLayoutXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX.txt"
+docker volume create "$volume" >/dev/null
+
+start() {
+    docker run -d --name "$container" \
+        --mount "type=bind,source=$root/courses,target=/courses,readonly" \
+        --mount "type=volume,source=$volume,target=/data" \
+        -p 127.0.0.1::5000 "$image" >/dev/null
+    export OFFLINEU_SMOKE_URL="http://$(docker port "$container" 5000/tcp)"
+    export OFFLINEU_SMOKE_MOUNTS="$(docker inspect "$container" --format '{{json .Mounts}}')"
+    python3 - <<'PY'
+import json, os, time, urllib.request
+mounts = {m['Destination']: m['RW'] for m in json.loads(os.environ['OFFLINEU_SMOKE_MOUNTS'])}
+assert mounts['/courses'] is False and mounts['/data'] is True, mounts
+url = os.environ['OFFLINEU_SMOKE_URL']
+for attempt in range(60):
+    try:
+        with urllib.request.urlopen(url + '/health', timeout=2) as response:
+            assert json.load(response)['status'] == 'healthy'
+        break
+    except OSError:
+        time.sleep(0.5)
+else:
+    raise SystemExit('Container did not become healthy')
+PY
+}
+
+start
+docker exec "$container" python -c 'from importlib.metadata import version; from pathlib import Path; pins = [line.split("==") for line in Path("/app/requirements.txt").read_text().splitlines() if line.strip()]; assert all(version(name) == expected for name, expected in pins), pins'
+if [[ ${OFFLINEU_BROWSER_SMOKE:-0} == 1 ]]; then
+    node "$(dirname "$0")/browser_smoke.cjs"
+fi
+python3 - <<'PY'
+import json, os, urllib.request
+from urllib.parse import quote
+base = os.environ['OFFLINEU_SMOKE_URL']
+course = base + '/courses/Course%20A'
+lesson = 'Module 1/Day 1/01 - Intro.webm'
+with urllib.request.urlopen(base) as response:
+    page = response.read().decode()
+    assert 'Course A' in page and 'Course B' in page
+request = urllib.request.Request(course + '/files/' + quote(lesson), headers={'Range': 'bytes=0-31'})
+with urllib.request.urlopen(request) as response:
+    assert response.status == 206 and len(response.read()) == 32
+request = urllib.request.Request(course + '/api/progress', data=json.dumps({
+    'lesson_path': lesson, 'completed': True, 'progress_seconds': 17}).encode(),
+    headers={'Content-Type': 'application/json'})
+with urllib.request.urlopen(request) as response:
+    assert json.load(response) == {'success': True, 'completed': True, 'progress_seconds': 17}
+PY
+# Replace the container, retaining only its named data volume and course files.
+docker rm -f "$container" >/dev/null
+start
+python3 - <<'PY'
+import os, urllib.request
+from urllib.parse import quote
+base = os.environ['OFFLINEU_SMOKE_URL']
+lesson = '/lesson/' + quote('Module 1/Day 1/01 - Intro.webm')
+with urllib.request.urlopen(base + '/courses/Course%20A' + lesson) as response:
+    page = response.read().decode()
+    assert 'const savedProgress = 17;' in page and 'let isCompleted = true;' in page
+with urllib.request.urlopen(base + '/courses/Course%20B' + lesson) as response:
+    page = response.read().decode()
+    assert 'const savedProgress = 0;' in page and 'let isCompleted = false;' in page
+PY
+test ! -e "$root/courses/Course A/.offlineu_progress.json"
+test ! -e "$root/courses/Course B/.offlineu_progress.json"
+echo 'Docker smoke passed: health, discovery, range requests, mount permissions, per-course isolation, and persistence across container replacement.'
