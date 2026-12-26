@@ -41,3 +41,4 @@ images/
 tests/
 deploy/
 node_modules/
+backups/

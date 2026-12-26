@@ -406,25 +406,26 @@
             </div>
 
             <div class="tree-container">
-                {% macro render_tree_node(node, depth=0) %}
+                {% macro render_tree_node(node, depth=0, prefix='') %}
+                {% set expanded = depth == 0 or (stats.last_accessed_path and stats.last_accessed_path.startswith(prefix)) %}
                 <div class="tree-item">
-                    <button class="tree-header directory" type="button" aria-expanded="{{ 'true' if depth == 0 else 'false' }}" onclick="toggleTree(this)">
+                    <button class="tree-header directory" type="button" aria-expanded="{{ 'true' if expanded else 'false' }}" onclick="toggleTree(this)">
                         <span class="tree-title">
                             <span class="tree-icon">📁</span>
                             <span class="tree-name">{{ node.name }}</span>
                             <span class="tree-stats">
-                                {{ (node.children|length + node.lessons|length) }} items
+                                {{ node.completed_count }}/{{ node.lesson_count }} completed
                             </span>
                         </span>
                         {% if node.children or node.lessons %}
-                        <span class="tree-toggle" aria-hidden="true">{{ "▼" if depth == 0 else "▶" }}</span>
+                        <span class="tree-toggle" aria-hidden="true">{{ "▼" if expanded else "▶" }}</span>
                         {% endif %}
                     </button>
 
                     {% if node.children or node.lessons %}
-                    <div class="tree-content{% if depth == 0 %} expanded{% endif %}">
+                    <div class="tree-content{% if expanded %} expanded{% endif %}">
                         {% for child_name, child_node in node.children.items() %}
-                            {{ render_tree_node(child_node, depth + 1) }}
+                            {{ render_tree_node(child_node, depth + 1, prefix ~ child_name ~ '/') }}
                         {% endfor %}
 
                         {% for lesson in node.lessons %}

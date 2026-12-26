@@ -72,6 +72,71 @@ class OfflineUTests(unittest.TestCase):
         self.assertEqual(self.client.get(self.url('Not a course')).status_code, 404)
         self.assertEqual(self.client.get(self.url('Missing')).status_code, 404)
 
+    def test_library_search_status_and_recent_sorting(self):
+        self.write('Third Course', 'lesson.txt', b'new')
+        self.client.get(self.url(self.a, 'lesson', self.lesson))
+        self.update(self.b, completed=True)
+        self.update(self.b, '03 - audio.mp3', completed=True)
+
+        def names(url):
+            page = self.client.get(url).get_data(as_text=True)
+            return re.findall(r'<article class="course">\s*<h2><a [^>]+>(.*?)</a></h2>', page)
+
+        self.assertEqual(names('/'), [self.b, self.a, 'Third Course'])
+        self.assertEqual(names('/?sort=name'), [self.a, self.b, 'Third Course'])
+        self.assertEqual(names('/?sort=completion'), [self.b, self.a, 'Third Course'])
+        self.assertEqual(names('/?q=EXTRA'), [self.b])
+        self.assertEqual(names('/?status=in-progress'), [self.a])
+        self.assertEqual(names('/?status=completed'), [self.b])
+        self.assertEqual(names('/?status=not-started'), ['Third Course'])
+        self.assertEqual(names('/?q=extra&status=in-progress'), [])
+        self.assertIn('No matching courses', self.client.get('/?q=missing').get_data(as_text=True))
+        self.assertEqual(names('/?q=%3Cscript%3E&status=invalid&sort=invalid'), [])
+
+    def test_dashboard_expands_last_opened_module_and_counts_lessons(self):
+        self.client.get(self.url(self.a, 'lesson', self.lesson))
+        self.update(self.a, completed=True)
+        dashboard = self.client.get(self.url(self.a)).get_data(as_text=True)
+        self.assertIn('1/2 completed', dashboard)
+        # Root and the relevant Module 1 are expanded.
+        self.assertEqual(dashboard.count('aria-expanded="true"'), 2)
+
+    def test_matching_transcript_is_attached_without_changing_default_counts(self):
+        transcript = 'Module 1/01 - Intro.txt'
+        self.write(self.a, transcript, b'actual transcript')
+        page = self.client.get(self.url(self.a, 'lesson', self.lesson)).get_data(as_text=True)
+        self.assertIn('<summary>Transcript</summary>', page)
+        self.assertIn(self.url(self.a, 'files', transcript), page)
+        self.assertIn('0/3', self.client.get(self.url(self.a)).get_data(as_text=True))
+        self.assertEqual(self.client.get(self.url(self.a, 'lesson', transcript)).status_code, 200)
+        # Another same-stem media file makes the match ambiguous; don't guess.
+        self.write(self.a, 'Module 1/01 - Intro.mkv', b'another video')
+        page = self.client.get(self.url(self.a, 'lesson', self.lesson)).get_data(as_text=True)
+        self.assertNotIn('<summary>Transcript</summary>', page)
+
+    def test_grouped_transcript_preserves_existing_progress_and_bookmark(self):
+        transcript = 'Module 1/01 - Intro.txt'
+        self.write(self.a, transcript, b'actual transcript')
+        self.update(self.a, progress_seconds=20)
+        self.client.get(self.url(self.a, 'lesson', transcript))
+        self.update(self.a, transcript, completed=True)
+        grouped = create_app({**self.config, 'GROUP_TRANSCRIPTS': True}).test_client()
+        dashboard = grouped.get(self.url(self.a)).get_data(as_text=True)
+        self.assertIn('0/2', dashboard)
+        self.assertIn('Last Accessed:</strong> ' + self.lesson, dashboard)
+        response = grouped.get(self.url(self.a, 'lesson', transcript))
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.location, self.url(self.a, 'lesson', self.lesson) + '#transcript')
+        page = grouped.get(self.url(self.a, 'lesson', self.lesson)).get_data(as_text=True)
+        self.assertIn('const savedProgress = 20;', page)
+        self.assertIn('let isCompleted = false;', page)
+        self.assertNotIn(self.url(self.a, 'lesson', transcript), page)
+        self.assertEqual(grouped.post(self.url(self.a, 'api/progress'), json={
+            'lesson_path': transcript, 'completed': False}).status_code, 404)
+        self.assertEqual(self.row(self.a, transcript)['completed'], 1)  # retained for opt-out
+        with grouped.get(self.url(self.a, 'files', transcript)) as response:
+            self.assertEqual(response.data, b'actual transcript')
+
     def test_empty_missing_library_and_health(self):
         app = create_app({**self.config, 'COURSES_DIR': self.root / 'missing'})
         client = app.test_client()
@@ -80,6 +145,14 @@ class OfflineUTests(unittest.TestCase):
         self.assertIn('No courses found', response.get_data(as_text=True))
         self.assertIn('unavailable', response.get_data(as_text=True))
         self.assertEqual(client.get('/health').json, {'status': 'healthy'})
+
+    def test_health_checks_progress_database_without_recreating_it(self):
+        db = self.data / 'progress.sqlite3'
+        db.unlink()
+        response = self.client.get('/health')
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.json, {'status': 'unhealthy'})
+        self.assertFalse(db.exists())
 
     def test_course_urls_and_media_isolated_across_tabs(self):
         other = self.app.test_client()
@@ -283,6 +356,9 @@ class OfflineUTests(unittest.TestCase):
                                 input=script, text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
         result = subprocess.run(['node', str(Path(__file__).with_name('playback.cjs')), '--finished'],
+                                input=script, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        result = subprocess.run(['node', str(Path(__file__).with_name('playback.cjs')), '--compatible'],
                                 input=script, text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
 
