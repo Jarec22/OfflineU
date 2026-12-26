@@ -27,6 +27,10 @@ async function main() {
         const mobile = await browser.newContext({viewport: {width: 360, height: 800}, isMobile: true, hasTouch: true});
         const page = await mobile.newPage();
         const errors = [];
+        const nativePreparations = [];
+        page.on('request', request => {
+            if (request.url().endsWith('/api/compatible-video')) nativePreparations.push(request.url());
+        });
         page.on('pageerror', error => errors.push(error.message));
         await page.goto(base);
         assert.equal(await page.locator('.course').count(), 2);
@@ -43,11 +47,12 @@ async function main() {
         await checkWidth(page);
         await page.getByRole('link', {name: /Intro/}).click();
         await waitForMedia(page);
+        assert.match(await page.locator('video').evaluate(element => element.currentSrc), /\/files\/.*\.webm$/);
         await checkWidth(page);
         const video = page.locator('video');
         await page.locator('#transcript summary').click();
         await page.getByText('Browser smoke transcript', {exact:true}).waitFor();
-        await page.getByLabel('Playback speed').selectOption('1.5');
+        await page.getByRole('combobox', {name:'Playback speed', exact:true}).selectOption('1.5');
         assert.equal(await video.evaluate(element => element.playbackRate), 1.5);
         await video.evaluate(async element => { element.muted = true; await element.play(); });
         await page.waitForFunction(() => document.querySelector('video').currentTime > 0.3);
@@ -76,7 +81,7 @@ async function main() {
         assert.match(await page.locator('#stats').innerText(), /1\/2/);
         await page.getByRole('link', {name: '← Course Library'}).click();
         await checkWidth(page);
-        await page.getByLabel('Progress', {exact:true}).selectOption('in-progress');
+        await page.getByRole('combobox', {name:'Progress', exact:true}).selectOption('in-progress');
         await page.getByRole('button', {name:'Apply'}).click();
         assert.equal(await page.locator('.course').count(), 1);
         const cardA = page.locator('.course').filter({has: page.getByRole('link', {name:'Course A', exact:true})});
@@ -113,6 +118,7 @@ async function main() {
         await waitForMedia(page);
         await page.waitForFunction(() => Math.abs(document.querySelector('video').currentTime - 12) < 0.5);
         await page.getByRole('button', {name: /Mark incomplete/}).waitFor();
+        assert.deepEqual(nativePreparations, [], 'supported WebM must not request conversion');
         assert.deepEqual(errors, []);
         console.log('Browser smoke passed: native and TS-compatible playback, seek, resume, completion, navigation, course isolation, and mobile overflow.');
     } finally {

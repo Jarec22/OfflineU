@@ -43,23 +43,26 @@
         <h1>Course Library</h1>
         {% if total_courses %}
         <form class="filters" method="get" action="{{ url_for('index') }}">
-            <label class="filter-field filter-search">Search courses
-                <input type="search" name="q" value="{{ query }}" placeholder="Course name">
-            </label>
-            <label class="filter-field">Progress
-                <select name="status">
+            <div class="filter-field filter-search">
+                <label for="course-search">Search courses</label>
+                <input id="course-search" type="search" name="q" value="{{ query }}" placeholder="Course name">
+            </div>
+            <div class="filter-field">
+                <label for="course-status">Progress</label>
+                <select id="course-status" name="status">
                     {% for value, label in [('all', 'All courses'), ('in-progress', 'In progress'), ('not-started', 'Not started'), ('completed', 'Completed')] %}
                     <option value="{{ value }}"{% if status_filter == value %} selected{% endif %}>{{ label }}</option>
                     {% endfor %}
                 </select>
-            </label>
-            <label class="filter-field">Sort by
-                <select name="sort">
+            </div>
+            <div class="filter-field">
+                <label for="course-sort">Sort by</label>
+                <select id="course-sort" name="sort">
                     {% for value, label in [('recent', 'Recently opened'), ('name', 'Name'), ('completion', 'Most completed')] %}
                     <option value="{{ value }}"{% if sort == value %} selected{% endif %}>{{ label }}</option>
                     {% endfor %}
                 </select>
-            </label>
+            </div>
             <div class="filter-actions">
                 <button class="button" type="submit">Apply</button>
                 {% if query or status_filter != 'all' or sort != 'recent' %}<a href="{{ url_for('index') }}">Clear</a>{% endif %}

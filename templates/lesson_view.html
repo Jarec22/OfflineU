@@ -107,7 +107,7 @@
         .media-link { color: #70bdf3; font-size: 0.9rem; }
         #compatibility-status { color: #ccc; overflow-wrap: anywhere; }
         .media-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin: 12px 0; }
-        .media-tools label { display: flex; align-items: center; gap: 8px; }
+        .playback-speed-field { display: flex; align-items: center; gap: 8px; }
         .media-tools select { color: #e0e0e0; background: #333; border: 1px solid #666; border-radius: 5px; font: inherit; padding: 8px; }
         .transcript { margin-top: 20px; padding: 14px; border: 1px solid #555; border-radius: 5px; }
         .transcript summary { cursor: pointer; font-weight: bold; color: #70bdf3; }
@@ -137,10 +137,7 @@
         <div class="content">
             {% if lesson.video_file %}
             <h3>Video</h3>
-            <video controls playsinline preload="metadata" id="video-player">
-                {% if not prefer_compatible %}
-                <source src="{{ url_for('serve_file', course_id=course.id, filepath=lesson.video_file) }}">
-                {% endif %}
+            <video controls playsinline preload="metadata" id="video-player"{% if not prefer_compatible %} src="{{ url_for('serve_file', course_id=course.id, filepath=lesson.video_file) }}"{% endif %}>
                 {% if lesson.subtitle_file %}
                 <track kind="subtitles" src="{{ url_for('serve_file', course_id=course.id, filepath=lesson.subtitle_file) }}" srclang="en" label="English">
                 {% endif %}
@@ -158,13 +155,14 @@
 
             {% if lesson.video_file or lesson.audio_file %}
             <div class="media-tools">
-                <label>Playback speed
+                <div class="playback-speed-field">
+                    <label for="playback-speed">Playback speed</label>
                     <select id="playback-speed">
                         {% for speed in [0.75, 1, 1.25, 1.5, 1.75, 2] %}
                         <option value="{{ speed }}"{% if speed == 1 %} selected{% endif %}>{{ speed }}×</option>
                         {% endfor %}
                     </select>
-                </label>
+                </div>
                 <a class="media-link" href="{{ url_for('serve_file', course_id=course.id, filepath=lesson.video_file or lesson.audio_file) }}" download>Download {{ 'video' if lesson.video_file else 'audio' }}</a>
                 {% if lesson.video_file %}
                 <button type="button" id="compatible-button"{% if prefer_compatible %} hidden{% endif %}>Use compatible video</button>
@@ -443,7 +441,10 @@
                 }, true);
                 if (compatibleButton) {
                     compatibleButton.addEventListener('click', () => prepareCompatible(attemptedCompatibility));
-                    if (preferCompatible || media.error || media.networkState === 3) prepareCompatible();
+                    // NETWORK_NO_SOURCE can be transient before native loading
+                    // starts. A direct src reports actual failure via media.error
+                    // or the error event, rather than a nested source error.
+                    if (preferCompatible || media.error) prepareCompatible();
                 }
 
                 document.addEventListener('keydown', event => {

@@ -12,7 +12,7 @@ class Element {
 
 async function run() {
     const compatibilityTest = process.argv.includes('--compatible');
-    const media = new Element({currentTime: 0, duration: NaN, readyState: 0, paused: true});
+    const media = new Element({currentTime: 0, duration: NaN, readyState: 0, networkState: 3, paused: true});
     media.pause = () => { media.paused = true; media.fire('pause'); };
     media.load = () => { media.readyState = 0; media.currentTime = 0; media.fire('pause'); };
     const button = new Element();
@@ -60,6 +60,7 @@ async function run() {
         }
     });
     const flush = () => new Promise(resolve => setImmediate(resolve));
+    assert.equal(preparationCalls.length, 0, 'transient NETWORK_NO_SOURCE must not start conversion');
     assert.equal(media.playbackRate, 1.25, 'restores browser playback preference');
     speed.value = '1.5'; speed.fire('change');
     assert.equal(media.playbackRate, 1.5);

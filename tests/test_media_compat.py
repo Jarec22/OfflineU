@@ -49,7 +49,7 @@ class MediaCompatibilityTests(unittest.TestCase):
         original = source.read_bytes()
         page = self.client.get('/courses/Course%20A/lesson/lecture.ts').get_data(as_text=True)
         self.assertIn('const preferCompatible = true;', page)
-        self.assertNotIn('<source src=', page)
+        self.assertNotIn('id="video-player" src=', page)
         response = self.poll(source.name)
         self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
         url = response.json['url']
