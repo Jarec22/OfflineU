@@ -11,17 +11,28 @@ class Element {
 }
 
 async function run() {
-    const media = new Element({currentTime: 0, duration: NaN, readyState: 0, paused: true});
+    const compatibilityTest = process.argv.includes('--compatible');
+    const media = new Element({currentTime: 0, duration: NaN, readyState: 0, networkState: 3, paused: true});
     media.pause = () => { media.paused = true; media.fire('pause'); };
+    media.load = () => { media.readyState = 0; media.currentTime = 0; media.fire('pause'); };
     const button = new Element();
     const status = new Element();
+    const compatibleButton = new Element();
+    const compatibilityStatus = new Element();
+    const speed = new Element({value:'1', options: [{value:'1'}, {value:'1.25'}, {value:'1.5'}]});
     const document = new Element({
         querySelectorAll: () => [],
-        getElementById: name => ({'video-player': media, 'completion-button': button, 'save-status': status}[name] ?? null)
+        getElementById: name => ({'video-player': media, 'completion-button': button, 'save-status': status,
+            'playback-speed': speed, 'compatible-button': compatibilityTest ? compatibleButton : null,
+            'compatibility-status': compatibilityStatus}[name] ?? null)
     });
     const navigations = [];
-    const window = new Element({location: {assign: url => navigations.push(url)}});
+    const preferences = new Map([['offlineu-playback-speed', '1.25']]);
+    const window = new Element({location: {assign: url => navigations.push(url)}, localStorage: {
+        getItem: key => preferences.get(key), setItem: (key, value) => preferences.set(key, value)
+    }});
     const calls = [];
+    const preparationCalls = [];
     let completed = true, seconds = 45, failNext = false, holdNext = false, release;
     let interval;
     vm.runInNewContext(source, {
@@ -29,6 +40,13 @@ async function run() {
         setTimeout: () => {}, // allow the queue to settle before the navigation deadline
         setInterval: (callback, timeout) => { assert.equal(timeout, 15000); interval = callback; },
         fetch: async (url, options) => {
+            if (compatibilityTest && url.endsWith('/api/compatible-video')) {
+                const body = JSON.parse(options.body);
+                assert.equal(body.lesson_path, 'Module 1/01 - Intro.mp4');
+                preparationCalls.push(body);
+                const data = body.retry ? {state:'ready', url:'/compatible/Intro.mp4'} : {state:'failed'};
+                return {ok: body.retry, json: async () => data};
+            }
             assert.equal(url, '/courses/Course%20A/api/progress');
             const body = JSON.parse(options.body);
             assert.equal(body.lesson_path, 'Module 1/01 - Intro.mp4');
@@ -42,6 +60,11 @@ async function run() {
         }
     });
     const flush = () => new Promise(resolve => setImmediate(resolve));
+    assert.equal(preparationCalls.length, 0, 'transient NETWORK_NO_SOURCE must not start conversion');
+    assert.equal(media.playbackRate, 1.25, 'restores browser playback preference');
+    speed.value = '1.5'; speed.fire('change');
+    assert.equal(media.playbackRate, 1.5);
+    assert.equal(preferences.get('offlineu-playback-speed'), '1.5');
     assert.equal(media.currentTime, 0, 'must wait for metadata');
     media.duration = process.argv.includes('--finished') ? 45.8 : 180; media.readyState = 1;
     media.fire('loadedmetadata');
@@ -53,6 +76,24 @@ async function run() {
     media.fire('seeked'); await flush();
     assert.equal(calls.length, 0, 'restoring position does not overwrite progress');
     assert.match(button.textContent, /^Completed/);
+    if (compatibilityTest) {
+        media.paused = false; media.fire('play');
+        media.currentTime = 62;
+        media.fire('error'); await flush();
+        assert.equal(preparationCalls.length, 1, 'native decode error starts preparation');
+        assert.equal(preparationCalls[0].retry, false);
+        assert.equal(compatibleButton.hidden, false);
+        assert.match(compatibleButton.textContent, /Retry/);
+        compatibleButton.fire('click'); await flush();
+        assert.equal(preparationCalls[1].retry, true);
+        assert.equal(media.src, '/compatible/Intro.mp4');
+        assert.equal(seconds, 62, 'switching source saves previous position');
+        media.readyState = 1; media.fire('loadedmetadata'); media.fire('seeked'); await flush();
+        assert.equal(media.currentTime, 62, 'compatible source resumes at previous position');
+        assert.equal(seconds, 62, 'loading compatible source does not save zero');
+        assert.equal(completed, true, 'switching source does not change completion');
+        return;
+    }
     media.paused = false; media.fire('play');
     media.currentTime = 60; interval(); await flush();
     assert.equal(calls.at(-1).progress_seconds, 60);

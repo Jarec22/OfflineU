@@ -8,14 +8,17 @@ import mimetypes
 import os
 import re
 import sqlite3
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
-from flask import Flask, abort, current_app, jsonify, render_template, request, send_file
+from flask import Flask, abort, current_app, jsonify, redirect, render_template, request, send_file, url_for
+from media_compat import MediaCache
 
 VIDEO_EXTENSIONS = {'.mp4', '.mkv', '.avi', '.mov', '.webm', '.m4v', '.flv', '.wmv', '.ts'}
+# These containers are not reliably playable by native desktop/mobile players.
+PREFER_COMPATIBLE = {'.ts', '.mkv', '.avi', '.mov', '.flv', '.wmv'}
 AUDIO_EXTENSIONS = {'.mp3', '.wav', '.m4a', '.aac', '.ogg', '.flac'}
 TEXT_EXTENSIONS = {'.txt', '.md', '.html', '.htm', '.pdf', '.docx', '.doc', '.rtf'}
 LESSON_EXTENSIONS = VIDEO_EXTENSIONS | AUDIO_EXTENSIONS | TEXT_EXTENSIONS
@@ -31,6 +34,7 @@ class Lesson:
     video_file: str | None = None
     audio_file: str | None = None
     subtitle_file: str | None = None
+    transcript_file: str | None = None
     text_files: list[str] = field(default_factory=list)
     completed: bool = False
     last_accessed: str | None = None
@@ -47,6 +51,14 @@ class DirectoryNode:
     def has_content(self):
         return bool(self.children or self.lessons)
 
+    @property
+    def lesson_count(self):
+        return len(self.lessons) + sum(child.lesson_count for child in self.children.values())
+
+    @property
+    def completed_count(self):
+        return sum(lesson.completed for lesson in self.lessons) + sum(child.completed_count for child in self.children.values())
+
 
 @dataclass
 class Course:
@@ -54,6 +66,7 @@ class Course:
     path: Path
     root_node: DirectoryNode
     last_accessed_path: str | None = None
+    last_accessed_at: str | None = None
 
     @property
     def id(self):
@@ -66,26 +79,45 @@ def name_key(path):
              for part in re.split(r'(\d+)', path.name)], path.name)
 
 
+def visible_entry(path):
+    return not path.name.startswith('.') and '\\' not in path.name and not path.is_symlink()
+
+
+def transcript_pairs(files):
+    """Only pair unambiguous exact-stem TXT/media siblings; never guess across folders."""
+    media, texts = {}, {}
+    for path in files:
+        if path.suffix.lower() in VIDEO_EXTENSIONS | AUDIO_EXTENSIONS:
+            media.setdefault(path.stem, []).append(path)
+        elif path.suffix.lower() == '.txt':
+            texts.setdefault(path.stem, []).append(path)
+    return {paths[0]: texts[stem][0] for stem, paths in media.items()
+            if len(paths) == 1 and len(texts.get(stem, [])) == 1}
+
+
 class DynamicCourseParser:
     @staticmethod
-    def scan_directory(course_path: Path) -> Course:
+    def scan_directory(course_path: Path, group_transcripts=False) -> Course:
         return Course(course_path.name, course_path,
-                      DynamicCourseParser._build_directory_tree(course_path, course_path))
+                      DynamicCourseParser._build_directory_tree(course_path, course_path, group_transcripts))
 
     @staticmethod
-    def _build_directory_tree(course_path: Path, current_path: Path) -> DirectoryNode:
+    def _build_directory_tree(course_path: Path, current_path: Path, group_transcripts=False) -> DirectoryNode:
         node = DirectoryNode(current_path.name if current_path != course_path else 'Course Root')
         try:
-            for item in sorted(current_path.iterdir(), key=name_key):
-                # Never traverse symlinks or expose hidden files (including legacy progress).
-                if item.name.startswith('.') or '\\' in item.name or item.is_symlink():
-                    continue
+            items = [item for item in sorted(current_path.iterdir(), key=name_key) if visible_entry(item)]
+            pairs = transcript_pairs(item for item in items if item.is_file())
+            grouped = set(pairs.values()) if group_transcripts else set()
+            for item in items:
                 if item.is_dir():
-                    child = DynamicCourseParser._build_directory_tree(course_path, item)
+                    child = DynamicCourseParser._build_directory_tree(course_path, item, group_transcripts)
                     if child.has_content:
                         node.children[child.name] = child
-                elif item.is_file() and item.suffix.lower() in LESSON_EXTENSIONS:
-                    node.lessons.append(DynamicCourseParser._create_lesson_from_file(item, course_path))
+                elif item.is_file() and item.suffix.lower() in LESSON_EXTENSIONS and item not in grouped:
+                    lesson = DynamicCourseParser._create_lesson_from_file(item, course_path)
+                    if item in pairs:
+                        lesson.transcript_file = pairs[item].relative_to(course_path).as_posix()
+                    node.lessons.append(lesson)
         except OSError as exc:
             LOGGER.warning('Cannot read directory %s: %s', current_path, exc)
         return node
@@ -123,7 +155,11 @@ def completion_stats(course):
     completed = sum(lesson.completed for lesson in lessons)
     return {'total_lessons': total, 'completed_lessons': completed,
             'completion_percentage': round(completed / total * 100, 1) if total else 0,
-            'last_accessed_path': course.last_accessed_path}
+            'last_accessed_path': course.last_accessed_path,
+            'last_accessed_at': course.last_accessed_at,
+            'first_lesson_path': lessons[0].path if lessons else None,
+            'status': 'completed' if total and completed == total else
+                      'in-progress' if course.last_accessed_path else 'not-started'}
 
 
 def utc_now():
@@ -240,12 +276,20 @@ class ProgressTracker:
             rows = db.execute('''SELECT * FROM lesson_progress WHERE course_id = ?
                 ORDER BY last_accessed DESC, lesson_path''', (course.id,)).fetchall()
         lessons = {lesson.path: lesson for lesson in all_lessons(course.root_node)}
+        # A previously standalone transcript can now be grouped with a media
+        # lesson. Preserve its Continue target without marking the media done.
+        grouped = {lesson.transcript_file: lesson for lesson in lessons.values()
+                   if lesson.transcript_file and lesson.transcript_file not in lessons}
         for row in rows:
             lesson = lessons.get(row['lesson_path'])
             if lesson is None:
+                if course.last_accessed_path is None and row['lesson_path'] in grouped:
+                    course.last_accessed_path = grouped[row['lesson_path']].path
+                    course.last_accessed_at = row['last_accessed']
                 continue  # a removed file does not count towards current completion or Continue
             if course.last_accessed_path is None:
                 course.last_accessed_path = lesson.path
+                course.last_accessed_at = row['last_accessed']
             lesson.completed = bool(row['completed'])
             lesson.progress_seconds = row['progress_seconds']
             lesson.last_accessed = row['last_accessed']
@@ -259,7 +303,7 @@ def course_directories():
     """Only immediate, non-hidden, real directories of the configured parent are candidates."""
     try:
         return [path for path in sorted(parent_directory().iterdir(), key=name_key)
-                if not path.name.startswith('.') and '\\' not in path.name and not path.is_symlink() and path.is_dir()]
+                if visible_entry(path) and path.is_dir()]
     except OSError as exc:
         LOGGER.warning('Cannot read course library: %s', exc)
         return []
@@ -278,7 +322,7 @@ def tracker():
 
 
 def load_course(course_id):
-    course = DynamicCourseParser.scan_directory(course_directory(course_id))
+    course = DynamicCourseParser.scan_directory(course_directory(course_id), current_app.config['GROUP_TRANSCRIPTS'])
     if not course.root_node.has_content:
         abort(404)
     tracker().apply(course)
@@ -310,6 +354,8 @@ def create_app(config=None):
     app.config.from_mapping(
         COURSES_DIR=os.environ.get('OFFLINEU_COURSES_DIR', './courses'),
         DATA_DIR=os.environ.get('OFFLINEU_DATA_DIR', './data'),
+        MEDIA_CACHE_DIR=os.environ.get('OFFLINEU_MEDIA_CACHE_DIR'),
+        GROUP_TRANSCRIPTS=os.environ.get('OFFLINEU_GROUP_TRANSCRIPTS', '').lower() in {'1', 'true', 'yes', 'on'},
     )
     if config:
         app.config.update(config)
@@ -319,23 +365,45 @@ def create_app(config=None):
     if app.config['DATA_DIR'].is_relative_to(app.config['COURSES_DIR']):
         raise ValueError('OFFLINEU_DATA_DIR must be outside OFFLINEU_COURSES_DIR')
     app.extensions['offlineu_progress'] = ProgressTracker(app.config['DATA_DIR'] / 'progress.sqlite3')
+    cache_dir = Path(app.config['MEDIA_CACHE_DIR'] or app.config['DATA_DIR'] / 'media-cache').expanduser().resolve()
+    if cache_dir.is_relative_to(app.config['COURSES_DIR']):
+        raise ValueError('OFFLINEU_MEDIA_CACHE_DIR must be outside OFFLINEU_COURSES_DIR')
+    app.extensions['offlineu_media'] = MediaCache(cache_dir)
 
     @app.after_request
     def avoid_stale_progress(response):
-        if request.endpoint in {'index', 'course_dashboard', 'view_lesson', 'update_progress'}:
+        if request.endpoint in {'index', 'course_dashboard', 'view_lesson', 'update_progress', 'prepare_video', 'compatible_video'}:
             response.cache_control.no_store = True
         return response
 
     @app.get('/')
     def index():
+        query = request.args.get('q', '').strip()
+        status_filter = request.args.get('status', 'all')
+        sort = request.args.get('sort', 'recent')
+        if status_filter not in {'all', 'in-progress', 'not-started', 'completed'}:
+            status_filter = 'all'
+        if sort not in {'recent', 'name', 'completion'}:
+            sort = 'recent'
         courses = []
         for path in course_directories():
-            course = DynamicCourseParser.scan_directory(path)
+            course = DynamicCourseParser.scan_directory(path, app.config['GROUP_TRANSCRIPTS'])
             if course.root_node.has_content:
                 tracker().apply(course)
                 courses.append({'id': course.id, 'name': course.name, **completion_stats(course)})
+        total_courses = len(courses)
+        courses = [course for course in courses
+                   if query.casefold() in course['name'].casefold()
+                   and (status_filter == 'all' or course['status'] == status_filter)]
+        # Discovery already uses natural name order; stable sorting preserves
+        # that order for equally recent/complete courses.
+        if sort == 'recent':
+            courses.sort(key=lambda course: course['last_accessed_at'] or '', reverse=True)
+        elif sort == 'completion':
+            courses.sort(key=lambda course: course['completed_lessons'] / course['total_lessons'], reverse=True)
         return render_template('select_course.html', courses=courses,
-                               courses_dir=parent_directory().is_dir())
+                               courses_dir=parent_directory().is_dir(), total_courses=total_courses,
+                               query=query, status_filter=status_filter, sort=sort)
 
     @app.get('/courses/<course_id>/')
     def course_dashboard(course_id):
@@ -348,6 +416,9 @@ def create_app(config=None):
         lessons = list(all_lessons(course.root_node))
         index = next((i for i, lesson in enumerate(lessons) if lesson.path == lesson_path), None)
         if index is None:
+            grouped = next((lesson for lesson in lessons if lesson.transcript_file == lesson_path), None)
+            if grouped:
+                return redirect(url_for('view_lesson', course_id=course.id, lesson_path=grouped.path) + '#transcript')
             abort(404)
         lesson = lessons[index]
         # HEAD requests (e.g. link checkers) must not change Continue.
@@ -357,7 +428,8 @@ def create_app(config=None):
             lesson.progress_seconds = state['progress_seconds']
         return render_template('lesson_view.html', course=course, lesson=lesson, lesson_path=lesson.path,
                                prev_lesson=lessons[index - 1].path if index else None,
-                               next_lesson=lessons[index + 1].path if index + 1 < len(lessons) else None)
+                               next_lesson=lessons[index + 1].path if index + 1 < len(lessons) else None,
+                               prefer_compatible=bool(lesson.video_file and Path(lesson.video_file).suffix.lower() in PREFER_COMPATIBLE))
 
     @app.post('/courses/<course_id>/api/progress')
     def update_progress(course_id):
@@ -370,6 +442,14 @@ def create_app(config=None):
         file_path = safe_course_file(course_path, lesson_path)
         if file_path.suffix.lower() not in LESSON_EXTENSIONS:
             abort(404)
+        if app.config['GROUP_TRANSCRIPTS'] and file_path.suffix.lower() == '.txt':
+            try:
+                grouped = transcript_pairs(path for path in file_path.parent.iterdir()
+                                           if visible_entry(path) and path.is_file()).values()
+            except OSError:
+                abort(404)
+            if file_path in grouped:
+                abort(404)
         completed, seconds = data.get('completed'), data.get('progress_seconds')
         if ('completed' in data and type(completed) is not bool or
                 'progress_seconds' in data and (type(seconds) is not int or not 0 <= seconds <= 2**63 - 1) or
@@ -381,7 +461,7 @@ def create_app(config=None):
             with tracker().connection() as db:
                 imported = db.execute('SELECT 1 FROM legacy_imports WHERE course_id = ?', (course_id,)).fetchone()
             if not imported:
-                tracker().import_legacy(DynamicCourseParser.scan_directory(course_path))
+                tracker().import_legacy(DynamicCourseParser.scan_directory(course_path, app.config['GROUP_TRANSCRIPTS']))
         row = tracker().update(course_id, lesson_path, completed, seconds)
         return jsonify(success=True, completed=bool(row['completed']), progress_seconds=row['progress_seconds'])
 
@@ -398,8 +478,53 @@ def create_app(config=None):
             response.headers['Content-Security-Policy'] = 'sandbox allow-scripts'
         return response
 
+    @app.post('/courses/<course_id>/api/compatible-video')
+    def prepare_video(course_id):
+        request.max_content_length = 64 * 1024
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict) or not isinstance(data.get('lesson_path'), str) or type(data.get('retry', False)) is not bool:
+            return jsonify(error='Invalid video preparation request'), 400
+        lesson_path = data['lesson_path']
+        source = safe_course_file(course_directory(course_id), lesson_path)
+        if source.suffix.lower() not in VIDEO_EXTENSIONS:
+            abort(404)
+        try:
+            state = app.extensions['offlineu_media'].prepare(source, retry=data.get('retry', False))
+        except (OSError, sqlite3.Error):
+            LOGGER.exception('Could not access compatible video cache')
+            return jsonify(state='unavailable'), 503
+        if state == 'ready':
+            return jsonify(state=state, url=url_for('compatible_video', course_id=course_id, filepath=lesson_path))
+        return jsonify(state=state), {'preparing': 202, 'failed': 422, 'unavailable': 503}[state]
+
+    @app.get('/courses/<course_id>/compatible/<path:filepath>')
+    def compatible_video(course_id, filepath):
+        source = safe_course_file(course_directory(course_id), filepath)
+        if source.suffix.lower() not in VIDEO_EXTENSIONS:
+            abort(404)
+        try:
+            cached = app.extensions['offlineu_media'].ready_path(source)
+        except OSError:
+            abort(404)
+        if cached is None:
+            abort(404)
+        response = send_file(cached, mimetype='video/mp4', conditional=True)
+        response.headers['X-Content-Type-Options'] = 'nosniff'
+        return response
+
     @app.get('/health')
     def healthcheck():
+        # A live HTTP process is not sufficient if progress storage is gone or
+        # unreadable. Never silently create a replacement DB from a health probe.
+        if not tracker().path.is_file():
+            return jsonify(status='unhealthy'), 503
+        try:
+            uri = tracker().path.resolve().as_uri() + '?mode=rw'
+            with closing(sqlite3.connect(uri, uri=True, timeout=2)) as db:
+                db.execute('SELECT completed FROM lesson_progress LIMIT 1').fetchone()
+        except sqlite3.Error:
+            LOGGER.exception('Progress storage health check failed')
+            return jsonify(status='unhealthy'), 503
         return jsonify(status='healthy')
 
     return app

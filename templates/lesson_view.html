@@ -105,6 +105,13 @@
             color: white;
         }
         .media-link { color: #70bdf3; font-size: 0.9rem; }
+        #compatibility-status { color: #ccc; overflow-wrap: anywhere; }
+        .media-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin: 12px 0; }
+        .playback-speed-field { display: flex; align-items: center; gap: 8px; }
+        .media-tools select { color: #e0e0e0; background: #333; border: 1px solid #666; border-radius: 5px; font: inherit; padding: 8px; }
+        .transcript { margin-top: 20px; padding: 14px; border: 1px solid #555; border-radius: 5px; }
+        .transcript summary { cursor: pointer; font-weight: bold; color: #70bdf3; }
+        .transcript .text-content { font-family: inherit; overflow-wrap: anywhere; }
         @media (max-width: 600px) {
             body { margin: 8px; }
             .container { padding: 14px; }
@@ -130,14 +137,12 @@
         <div class="content">
             {% if lesson.video_file %}
             <h3>Video</h3>
-            <video controls playsinline preload="metadata" id="video-player">
-                <source src="{{ url_for('serve_file', course_id=course.id, filepath=lesson.video_file) }}">
+            <video controls playsinline preload="metadata" id="video-player"{% if not prefer_compatible %} src="{{ url_for('serve_file', course_id=course.id, filepath=lesson.video_file) }}"{% endif %}>
                 {% if lesson.subtitle_file %}
                 <track kind="subtitles" src="{{ url_for('serve_file', course_id=course.id, filepath=lesson.subtitle_file) }}" srclang="en" label="English">
                 {% endif %}
                 Your browser does not support the video tag.
             </video>
-            <p><a class="media-link" href="{{ url_for('serve_file', course_id=course.id, filepath=lesson.video_file) }}" download>Download video</a></p>
             {% endif %}
 
             {% if lesson.audio_file %}
@@ -146,7 +151,35 @@
                 <source src="{{ url_for('serve_file', course_id=course.id, filepath=lesson.audio_file) }}">
                 Your browser does not support the audio tag.
             </audio>
-            <p><a class="media-link" href="{{ url_for('serve_file', course_id=course.id, filepath=lesson.audio_file) }}" download>Download audio</a></p>
+            {% endif %}
+
+            {% if lesson.video_file or lesson.audio_file %}
+            <div class="media-tools">
+                <div class="playback-speed-field">
+                    <label for="playback-speed">Playback speed</label>
+                    <select id="playback-speed">
+                        {% for speed in [0.75, 1, 1.25, 1.5, 1.75, 2] %}
+                        <option value="{{ speed }}"{% if speed == 1 %} selected{% endif %}>{{ speed }}×</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <a class="media-link" href="{{ url_for('serve_file', course_id=course.id, filepath=lesson.video_file or lesson.audio_file) }}" download>Download {{ 'video' if lesson.video_file else 'audio' }}</a>
+                {% if lesson.video_file %}
+                <button type="button" id="compatible-button"{% if prefer_compatible %} hidden{% endif %}>Use compatible video</button>
+                {% endif %}
+            </div>
+            {% if lesson.video_file %}
+            <p id="compatibility-status" role="status" aria-live="polite">{% if prefer_compatible %}Preparing compatible playback…{% endif %}</p>
+            {% endif %}
+            {% endif %}
+
+            {% if lesson.transcript_file %}
+            {% set transcript_url = url_for('serve_file', course_id=course.id, filepath=lesson.transcript_file) %}
+            <details class="transcript" id="transcript">
+                <summary>Transcript</summary>
+                <div class="text-content" data-text-url="{{ transcript_url }}" tabindex="0">Loading transcript…</div>
+                <a href="{{ transcript_url }}" class="media-link" target="_blank" rel="noopener">Open transcript in new tab</a>
+            </details>
             {% endif %}
 
             {% if lesson.text_files %}
@@ -184,7 +217,9 @@
         </div>
 
         <script>
-            for (const content of document.querySelectorAll('[data-text-url]')) {
+            function loadText(content) {
+                if (content.dataset.requested) return;
+                content.dataset.requested = 'true';
                 fetch(content.dataset.textUrl)
                     .then(response => {
                         if (!response.ok) throw new Error('HTTP ' + response.status);
@@ -193,10 +228,20 @@
                     .then(text => { content.textContent = text; })
                     .catch(() => { content.textContent = 'Could not load content. Try opening the file directly.'; });
             }
+            for (const content of document.querySelectorAll('[data-text-url]')) {
+                const details = content.closest('details');
+                if (!details) loadText(content);
+                else {
+                    if (window.location.hash === '#transcript') details.open = true;
+                    if (details.open) loadText(content);
+                    details.addEventListener('toggle', () => { if (details.open) loadText(content); });
+                }
+            }
 
             const progressUrl = {{ url_for('update_progress', course_id=course.id)|tojson }};
             const lessonPath = {{ lesson_path|tojson }};
             const savedProgress = {{ lesson.progress_seconds|tojson }};
+            let resumeTarget = savedProgress;
             let isCompleted = {{ lesson.completed|tojson }};
             const media = document.getElementById('video-player') || document.getElementById('audio-player');
             const button = document.getElementById('completion-button');
@@ -290,14 +335,85 @@
             renderCompletion();
 
             if (media) {
+                const compatibleButton = document.getElementById('compatible-button');
+                const compatibilityStatus = document.getElementById('compatibility-status');
+                const preferCompatible = {{ prefer_compatible|tojson }};
+                const compatibilityUrl = {{ url_for('prepare_video', course_id=course.id)|tojson }};
+                let preparing = false;
+                let usingCompatible = false;
+                let attemptedCompatibility = false;
+
+                function showCompatibilityFailure(message) {
+                    preparing = false;
+                    compatibilityStatus.textContent = message;
+                    compatibleButton.textContent = 'Retry compatible video';
+                    compatibleButton.hidden = false;
+                }
+
+                async function prepareCompatible(retry = false) {
+                    if (!compatibleButton || preparing || usingCompatible) return;
+                    preparing = true;
+                    attemptedCompatibility = true;
+                    compatibleButton.hidden = true;
+                    compatibilityStatus.textContent = 'Preparing compatible video. The first conversion may take a while; it is cached afterwards.';
+                    try {
+                        while (!pageLeaving) {
+                            const response = await fetch(compatibilityUrl, {
+                                method: 'POST', headers: {'Content-Type': 'application/json'},
+                                body: JSON.stringify({lesson_path: lessonPath, retry})
+                            });
+                            retry = false;
+                            const data = await response.json();
+                            if (pageLeaving) return;
+                            if (data.state === 'ready') {
+                                if (ready && Number.isFinite(media.currentTime)) resumeTarget = Math.floor(media.currentTime);
+                                media.pause();
+                                savePosition();
+                                ready = false;
+                                usingCompatible = true;
+                                preparing = false;
+                                media.src = data.url;
+                                media.load();
+                                compatibilityStatus.textContent = 'Compatible video ready.';
+                                return;
+                            }
+                            if (data.state !== 'preparing') {
+                                showCompatibilityFailure(data.state === 'unavailable'
+                                    ? 'Compatible playback is unavailable. Check FFmpeg and the writable media cache, or download the original.'
+                                    : 'Could not prepare this video. Retry or download the original.');
+                                return;
+                            }
+                            await new Promise(resolve => setTimeout(resolve, 2000));
+                        }
+                    } catch (_) {
+                        if (!pageLeaving) showCompatibilityFailure('Could not prepare compatible playback. Retry or download the original.');
+                    }
+                }
+
+                const speed = document.getElementById('playback-speed');
+                if (speed) {
+                    const rates = Array.from(speed.options, option => option.value);
+                    try {
+                        const saved = window.localStorage.getItem('offlineu-playback-speed');
+                        if (rates.includes(saved)) speed.value = saved;
+                    } catch (_) { /* storage may be unavailable in private mode */ }
+                    media.playbackRate = Number(speed.value);
+                    media.defaultPlaybackRate = Number(speed.value);
+                    speed.addEventListener('change', () => {
+                        media.playbackRate = Number(speed.value);
+                        media.defaultPlaybackRate = Number(speed.value);
+                        try { window.localStorage.setItem('offlineu-playback-speed', speed.value); }
+                        catch (_) { /* retain the selection for this page */ }
+                    });
+                }
                 function restorePosition() {
                     if (ready) return;
                     // Duration is only available after metadata loads.
                     // A completed video can end at a fractional second; its saved
                     // integer position must not resume a fraction before the end.
-                    if (savedProgress > 0 && savedProgress < (isCompleted ? Math.floor(media.duration) : media.duration)) {
-                        media.currentTime = savedProgress;
-                        status.textContent = `Resumed at ${Math.floor(savedProgress / 60)}:${String(savedProgress % 60).padStart(2, '0')}`;
+                    if (resumeTarget > 0 && resumeTarget < (isCompleted ? Math.floor(media.duration) : media.duration)) {
+                        media.currentTime = resumeTarget;
+                        status.textContent = `Resumed at ${Math.floor(resumeTarget / 60)}:${String(resumeTarget % 60).padStart(2, '0')}`;
                     }
                     ready = true;
                 }
@@ -307,7 +423,7 @@
                 media.addEventListener('pause', () => savePosition());
                 media.addEventListener('seeked', () => {
                     // The initial seek during restoration must not cause a write.
-                    if (ready && Math.floor(media.currentTime) !== savedProgress) hasInteracted = true;
+                    if (ready && Math.floor(media.currentTime) !== resumeTarget) hasInteracted = true;
                     savePosition();
                 });
                 media.addEventListener('ended', () => setCompletion(true, true));
@@ -319,11 +435,20 @@
                     savePosition(true);
                 });
                 media.addEventListener('error', () => {
-                    status.textContent = 'This media could not be played. Try downloading it or converting it to a browser-compatible format.';
+                    if (compatibleButton && !attemptedCompatibility) prepareCompatible();
+                    else if (compatibleButton && usingCompatible) compatibilityStatus.textContent = 'The compatible video could not be played. You can still download the original.';
+                    else if (!compatibleButton) status.textContent = 'This media could not be played. Try downloading it or converting it to a browser-compatible format.';
                 }, true);
+                if (compatibleButton) {
+                    compatibleButton.addEventListener('click', () => prepareCompatible(attemptedCompatibility));
+                    // NETWORK_NO_SOURCE can be transient before native loading
+                    // starts. A direct src reports actual failure via media.error
+                    // or the error event, rather than a nested source error.
+                    if (preferCompatible || media.error) prepareCompatible();
+                }
 
                 document.addEventListener('keydown', event => {
-                    if (event.ctrlKey || event.altKey || event.metaKey || event.target.closest('button, a, input, video, audio')) return;
+                    if (event.ctrlKey || event.altKey || event.metaKey || event.target.closest('button, a, input, select, textarea, summary, .text-content, video, audio')) return;
                     switch (event.key) {
                         case ' ':
                             event.preventDefault();

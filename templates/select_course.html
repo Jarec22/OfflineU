@@ -22,16 +22,54 @@
         progress { display: block; width: 100%; height: 8px; accent-color: #007acc; }
         .actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: auto; }
         .button { display: inline-block; padding: 8px 14px; border-radius: 5px; background: #007acc; color: #fff; text-decoration: none; }
+        button.button { border: 0; font: inherit; cursor: pointer; min-height: 42px; }
         .button:hover { background: #005a9e; }
         .secondary { background: #3d3d3d; }
         .empty { margin-top: 24px; padding: 24px; border-radius: 8px; border: 1px solid #3d3d3d; }
+        .filters { display: grid; grid-template-columns: minmax(0, 2fr) repeat(2, minmax(0, 1fr)) auto; align-items: end; gap: 12px; margin: 20px 0 16px; }
+        .filter-field { display: flex; flex-direction: column; min-width: 0; gap: 5px; color: #bbb; font-size: 14px; }
+        .filters input, .filters select { width: 100%; min-width: 0; min-height: 42px; border: 1px solid #555; border-radius: 5px; padding: 8px 10px; background: #2d2d2d; color: #e0e0e0; font: inherit; font-size: 16px; }
+        .filter-actions { display: flex; align-items: center; gap: 12px; }
+        @media (max-width: 700px) {
+            main { padding: 20px 14px; }
+            .filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+            .filter-search, .filter-actions { grid-column: 1 / -1; }
+        }
     </style>
 </head>
 <body>
     <header><strong>OfflineU</strong></header>
     <main>
         <h1>Course Library</h1>
-        <span class="muted">{{ courses|length }} {{ 'course' if courses|length == 1 else 'courses' }}</span>
+        {% if total_courses %}
+        <form class="filters" method="get" action="{{ url_for('index') }}">
+            <div class="filter-field filter-search">
+                <label for="course-search">Search courses</label>
+                <input id="course-search" type="search" name="q" value="{{ query }}" placeholder="Course name">
+            </div>
+            <div class="filter-field">
+                <label for="course-status">Progress</label>
+                <select id="course-status" name="status">
+                    {% for value, label in [('all', 'All courses'), ('in-progress', 'In progress'), ('not-started', 'Not started'), ('completed', 'Completed')] %}
+                    <option value="{{ value }}"{% if status_filter == value %} selected{% endif %}>{{ label }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="filter-field">
+                <label for="course-sort">Sort by</label>
+                <select id="course-sort" name="sort">
+                    {% for value, label in [('recent', 'Recently opened'), ('name', 'Name'), ('completion', 'Most completed')] %}
+                    <option value="{{ value }}"{% if sort == value %} selected{% endif %}>{{ label }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="filter-actions">
+                <button class="button" type="submit">Apply</button>
+                {% if query or status_filter != 'all' or sort != 'recent' %}<a href="{{ url_for('index') }}">Clear</a>{% endif %}
+            </div>
+        </form>
+        {% endif %}
+        <span class="muted">{{ courses|length }}{% if courses|length != total_courses %} of {{ total_courses }}{% endif %} {{ 'course' if total_courses == 1 else 'courses' }}</span>
         {% if courses %}
         <div class="grid">
             {% for course in courses %}
@@ -45,19 +83,26 @@
                 <div class="actions">
                     {% if course.last_accessed_path %}
                     <a class="button" href="{{ url_for('view_lesson', course_id=course.id, lesson_path=course.last_accessed_path) }}">Continue</a>
+                    {% elif course.first_lesson_path %}
+                    <a class="button" href="{{ url_for('view_lesson', course_id=course.id, lesson_path=course.first_lesson_path) }}">Start</a>
                     {% endif %}
-                    <a class="button{% if course.last_accessed_path %} secondary{% endif %}" href="{{ url_for('course_dashboard', course_id=course.id) }}">Open course</a>
+                    <a class="button secondary" href="{{ url_for('course_dashboard', course_id=course.id) }}">Open course</a>
                 </div>
             </article>
             {% endfor %}
         </div>
         {% else %}
         <div class="empty">
+            {% if total_courses %}
+            <h2>No matching courses</h2>
+            <p class="muted">Try a different search or progress filter.</p>
+            {% else %}
             <h2>No courses found</h2>
             {% if courses_dir %}
             <p class="muted">Add a folder containing lessons inside your configured courses directory, then refresh this page.</p>
             {% else %}
             <p class="muted">The configured course library is unavailable. Check OFFLINEU_COURSES_DIR and the course volume mount, then refresh.</p>
+            {% endif %}
             {% endif %}
         </div>
         {% endif %}
